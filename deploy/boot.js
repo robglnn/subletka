@@ -67,8 +67,9 @@ async function record(id) {
   const history = [id, ...prior.filter((r) => r !== id)];
   await s3("PUT", "releases.json", Buffer.from(JSON.stringify({ current: id, history: history.slice(0, KEEP) })));
   for (const r of history.slice(KEEP)) await s3("DELETE", `releases/${r}.tgz`).catch((e) => log(e.message));
+  await retiring;
   for (const dir of fs.readdirSync(RELEASES)) {
-    if (!history.slice(0, KEEP).includes(dir)) fs.rmSync(path.join(RELEASES, dir), { recursive: true, force: true });
+    if (dir !== id) fs.rmSync(path.join(RELEASES, dir), { recursive: true, force: true });
   }
 }
 

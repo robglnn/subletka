@@ -5,7 +5,7 @@ import * as schema from "./schema";
 
 const globalForDb = globalThis as unknown as { sql?: postgres.Sql };
 
-const sql = globalForDb.sql ?? postgres(process.env.DATABASE_URL ?? "postgres://localhost:5432/subletka", { max: 10 });
+const sql = globalForDb.sql ?? postgres(process.env.DATABASE_URL ?? "postgres://localhost:5432/subletka", { max: 10, idle_timeout: 30 });
 globalForDb.sql = sql;
 
 export const db = drizzle(sql, { schema });

@@ -1,15 +1,18 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ImageResponse } from "next/og";
 import type { NextRequest } from "next/server";
-import sharp from "sharp";
 import { getActiveListing } from "@/db/listings";
 import { photoBytes } from "@/db/photo-source";
+import { createDiskCache } from "@/lib/disk-cache";
 import { isLocale } from "@/lib/domain";
 import { SHARE_SIZE, shareCard, shareVersion, type ShareCard } from "@/lib/share-image";
+import { limitImageWork, sharp } from "@/lib/sharp";
 
 const CACHE_DIR = path.join(process.env.DATA_DIR ?? tmpdir(), "share-cache");
+const MAX_CACHE_BYTES = 10 * 1024 * 1024;
+const cache = createDiskCache(CACHE_DIR, MAX_CACHE_BYTES);
 const FILE = /^([A-Za-z0-9_-]+)\.jpg$/;
 const inflight = new Map<string, Promise<Buffer | null>>();
 let font: Promise<Buffer> | null = null;
@@ -48,22 +51,23 @@ async function overlay(card: ShareCard) {
   return Buffer.from(await image.arrayBuffer());
 }
 
-async function render(file: string, card: ShareCard) {
-  const cached = await readFile(file).catch(() => null);
+async function render(name: string, card: ShareCard) {
+  const cached = await cache.get(name);
   if (cached) return cached;
-  const input = await photoBytes(card.photo);
-  if (!input) return null;
-  const out = await sharp(input)
-    .rotate()
-    .resize({ ...SHARE_SIZE, fit: "cover" })
-    .composite([{ input: await overlay(card) }])
-    .jpeg({ quality: 80, mozjpeg: true })
-    .toBuffer();
-  await mkdir(CACHE_DIR, { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, out);
-  await rename(tmp, file);
-  return out;
+  return limitImageWork(async () => {
+    const warmed = await cache.get(name);
+    if (warmed) return warmed;
+    const input = await photoBytes(card.photo);
+    if (!input) return null;
+    const out = await sharp(input)
+      .rotate()
+      .resize({ ...SHARE_SIZE, fit: "cover" })
+      .composite([{ input: await overlay(card) }])
+      .jpeg({ quality: 80, mozjpeg: true })
+      .toBuffer();
+    await cache.set(name, out);
+    return out;
+  });
 }
 
 export async function GET(_request: NextRequest, ctx: RouteContext<"/share/[lang]/[file]">) {
@@ -76,7 +80,7 @@ export async function GET(_request: NextRequest, ctx: RouteContext<"/share/[lang
   const name = `${lang}-${id}-${shareVersion(card)}.jpg`;
   let job = inflight.get(name);
   if (!job) {
-    job = render(path.join(CACHE_DIR, name), card).finally(() => inflight.delete(name));
+    job = render(name, card).finally(() => inflight.delete(name));
     inflight.set(name, job);
   }
   const body = await job.catch(() => null);
